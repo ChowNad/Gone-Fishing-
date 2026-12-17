@@ -1,0 +1,907 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Gone Fishing</title>
+<style>
+  :root {
+    --page: #f3efe2;
+    --ink: #1c2b36;
+    --muted: #5d6b75;
+    --btn: #1c2b36;
+    --btn-ink: #f3efe2;
+    box-sizing: border-box;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --page: #0e1a24; --ink: #e8e4d6; --muted: #93a2ad; --btn: #e8e4d6; --btn-ink: #0e1a24;
+    }
+  }
+  :root[data-theme="dark"] {
+    --page: #0e1a24; --ink: #e8e4d6; --muted: #93a2ad; --btn: #e8e4d6; --btn-ink: #0e1a24;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: #0b2a2e;              /* shows as bars if the window isn't 16:9 */
+    color: var(--ink);
+    font-family: "Trebuchet MS", "Gill Sans", "Segoe UI", sans-serif;
+    height: 100vh; height: 100dvh;
+    display: grid; place-items: center;
+    overflow: hidden;
+  }
+  /* the game is as big as the window allows while staying 16:9 */
+  main {
+    position: relative;
+    width: min(100vw, calc(100vh * 16 / 9));
+    width: min(100vw, calc(100dvh * 16 / 9));
+  }
+  canvas {
+    width: 100%; height: auto; display: block;
+    background: #0a2a5e;
+    touch-action: none;
+  }
+  /* touch buttons: only on touch screens, floating over the bottom of the game */
+  .pad {
+    display: none;
+    position: absolute; left: 12px; right: 12px; bottom: 12px;
+    justify-content: space-between; align-items: flex-end;
+    pointer-events: none; user-select: none; -webkit-user-select: none;
+  }
+  .pad button { pointer-events: auto; opacity: 0.75; }
+  @media (pointer: coarse) { .pad { display: flex; } }
+  .dpad { display: grid; grid-template-columns: repeat(3, 56px); grid-template-rows: repeat(2, 56px); gap: 6px; }
+  .dpad button:nth-child(1) { grid-column: 2; grid-row: 1; }
+  .dpad button:nth-child(2) { grid-column: 1; grid-row: 2; }
+  .dpad button:nth-child(3) { grid-column: 2; grid-row: 2; }
+  .dpad button:nth-child(4) { grid-column: 3; grid-row: 2; }
+  button {
+    font: inherit; font-size: 20px; font-weight: 700;
+    background: var(--btn); color: var(--btn-ink);
+    border: 0; border-radius: 12px; cursor: pointer;
+    touch-action: none;
+  }
+  button:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
+  .cast { width: 96px; height: 96px; border-radius: 48px; font-size: 18px; }
+</style>
+</head>
+<body>
+<main>
+  <canvas id="game" width="960" height="540" aria-label="Gone Fishing game"></canvas>
+  <div class="pad" aria-label="Touch controls">
+    <div class="dpad">
+      <button data-key="ArrowUp" aria-label="Up">↑</button>
+      <button data-key="ArrowLeft" aria-label="Left">←</button>
+      <button data-key="ArrowDown" aria-label="Down">↓</button>
+      <button data-key="ArrowRight" aria-label="Right">→</button>
+    </div>
+    <button class="cast" data-key="KeyC">Cast</button>
+  </div>
+</main>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  // The game is laid out in 960x540 "game pixels". The real canvas is resized
+  // to match the screen's actual pixels and scaled, so art stays sharp at
+  // full screen instead of a small image being stretched up.
+  const W = 960, H = 540;
+  function fitCanvas() {
+    const cssWidth = canvas.getBoundingClientRect().width || W;
+    const k = Math.max(1, cssWidth * (window.devicePixelRatio || 1) / W);
+    canvas.width = Math.round(W * k);
+    canvas.height = Math.round(H * k);
+    ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';    // smoother when shrinking big art like Grian.png
+  }
+  fitCanvas();
+  window.addEventListener('resize', fitCanvas);
+  document.addEventListener('fullscreenchange', fitCanvas);
+
+  /* ------------------------------------------------------------------
+     1. YOUR ART GOES HERE
+     Set any of these to an image path (e.g. 'img/fish-small.png') and
+     the game uses it instead of the placeholder drawing.
+     Leave as null to keep the placeholder.
+  ------------------------------------------------------------------ */
+  const ASSET_PATHS = {
+    // --- title screen UI ---
+    titleScreen: 'gone_fishing_ui/Gone_Fishing_titleScreen.png', // 1920x1080, signs baked in
+    startSign:   'gone_fishing_ui/Start_sign.png',  // drawn over the baked sign when hovered/selected
+    aboutSign:   'gone_fishing_ui/About_sign.png',
+    aboutPanel:  'gone_fishing_ui/Asset 3.png',     // underwater panel for the About screen
+    scoreBubble: 'gone_fishing_ui/Asset 4.png',     // scoreboard
+    timerFish:   'gone_fishing_ui/Asset 17.png',    // timer
+    // pixel digits 0-9 (Asset 20 = 0 ... Asset 29 = 9)
+    digit0: 'gone_fishing_num/Asset 20.png', digit1: 'gone_fishing_num/Asset 21.png',
+    digit2: 'gone_fishing_num/Asset 22.png', digit3: 'gone_fishing_num/Asset 23.png',
+    digit4: 'gone_fishing_num/Asset 24.png', digit5: 'gone_fishing_num/Asset 25.png',
+    digit6: 'gone_fishing_num/Asset 26.png', digit7: 'gone_fishing_num/Asset 27.png',
+    digit8: 'gone_fishing_num/Asset 28.png', digit9: 'gone_fishing_num/Asset 29.png',
+    // --- gameplay ---
+    background: null,   // optional single full 960x540 scene (replaces sky + water if set)
+    water:      'gone_fishing_art/Water.png',
+    sand:       'gone_fishing_art/Sand.png',
+    rock:       'gone_fishing_art/Rock.png',
+    rockSmall:  'gone_fishing_art/Untitled_Artwork.png',
+    house:      'gone_fishing_art/IMG_0812.PNG',
+    dock:       'gone_fishing_art/Dock.png',
+    rod:        'gone_fishing_art/IMG_0811.PNG',
+    fisherman:  'gone_fishing_art/Grian.png',
+    hook:       'gone_fishing_art/IMG_0810.PNG',
+    // sea creatures
+    fishRed:    'gone_fishing_fish/Asset 9.png',
+    fishPurple: 'gone_fishing_fish/Asset 10.png',
+    shrimp:     'gone_fishing_fish/Asset 15.png',
+    perch:      'gone_fishing_fish/Asset 16.png',
+    cod:        'gone_fishing_fish/Asset 11.png',
+    crab:       'gone_fishing_fish/Asset 14.png',
+    bass:       'gone_fishing_fish/Asset 8.png',
+    squid:      'gone_fishing_fish/Asset 13.png',
+    marlin:     'gone_fishing_fish/Asset 12.png',
+    // trash
+    paper:      'gone_fishing_trash/Asset 5.png',
+    apple:      'gone_fishing_trash/Asset 6.png',
+    bottle:     'gone_fishing_trash/Asset 7.png',
+    // Grian's quick reactions (same 855x1080 canvas as Grian.png, so they line up exactly)
+    fishermanHappy: 'gone_fishing_art/IMG_0813.PNG',   // caught a squid
+    fishermanSad:   'gone_fishing_art/IMG_0814.PNG'    // caught trash
+  };
+  const images = {};
+  for (const [key, src] of Object.entries(ASSET_PATHS)) {
+    if (!src) continue;
+    const img = new Image();
+    img.onload = () => { images[key] = img; };
+    img.onerror = () => { console.warn('Could not load', src); };
+    img.src = src;
+  }
+  // Draws a sprite if loaded. Returns true if it drew something.
+  function sprite(key, cx, cy, w, h, flip) {
+    const img = images[key];
+    if (!img) return false;
+    ctx.save();
+    ctx.translate(cx, cy);
+    if (flip) ctx.scale(-1, 1);
+    ctx.drawImage(img, -w / 2, -h / 2, w, h);
+    ctx.restore();
+    return true;
+  }
+
+  /* ------------------------------------------------------------------
+     1b. SCENE LAYOUT: where each piece of art sits on the 960x540 canvas.
+     crop  = [sx, sy, sw, sh]: the part of the PNG to use (trims empty space)
+     x, y  = where the top-left of that crop lands on the canvas
+     scale = size multiplier (0.5 = half the PNG's pixel size)
+     img   = (optional) which image to use, if different from the entry's name
+     flip  = (optional) true to mirror it left-right
+     Nudge x / y / scale here to move or resize things.
+     These match the 1920x1080 mock-up, halved for the 960x540 canvas.
+  ------------------------------------------------------------------ */
+  const LAYOUT = {
+    water:     { crop: [0, 0, 1920, 1080],  x: 0,     y: 0,    scale: 0.5 },
+    house:     { crop: [0, 0, 1725, 1058],  x: 0,     y: 0,    scale: 0.175 },
+    rod:       { crop: [200, 190, 340, 530], x: 319,  y: 36.5, scale: 0.25 },  // pole only (its drawn line is cut off)
+    fisherman: { crop: [0, 0, 855, 1080],   x: 201,   y: 26,   scale: 0.225 },
+    dock:      { crop: [0, 0, 765, 1080],   x: 0,     y: 0,    scale: 0.5 },
+    sand:      { crop: [0, 0, 1920, 1080],  x: 0,     y: 0,    scale: 0.5 },
+    rock:      { crop: [96, 305, 373, 237], x: 2.5,   y: 415,  scale: 0.5 },
+    rockMid:   { img: 'rockSmall', crop: [50, 432, 240, 127], x: 235, y: 469, scale: 0.5, flip: true },
+    rockRight: { img: 'rockSmall', crop: [50, 432, 240, 127], x: 846, y: 482, scale: 0.39 },
+    bobber:    { img: 'rod',  crop: [860, 603, 88, 113],  scale: 0.25 },   // the red float, cut from the pole image
+    hook:      { crop: [715, 241, 362, 597], scale: 0.078 }                // bobber + hook are moved by the game
+  };
+  // Scoreboard + timer. x, y = top-left on the canvas; scale = size of the art;
+  // numX, numY = where the number is centred, in the art's own pixels; digitH = number height.
+  const HUD = {
+    score: { x: 10,  y: 6,  scale: 0.5,  numX: 98,  numY: 78, digitH: 21 },  // Asset 4 bubble (245x149)
+    timer: { x: 804, y: 10, scale: 0.53, numX: 140, numY: 50, digitH: 21 }   // Asset 17 fish (272x99)
+  };
+  const WATER_COLOR = '#c1e5e9';                // fills any gap under Water.png if you shift it up
+  const ROD_TIP_IN_CROP = { x: 315, y: 10 };     // where the line leaves the pole, inside the rod crop
+  const BOBBER_TOP_IN_CROP = { x: 35, y: 7 };    // where the line meets the bobber
+  const BOBBER_BOTTOM_IN_CROP = { x: 45, y: 110 };
+  const HOOK_EYE_IN_CROP = { x: 161, y: 0 };     // where the hook hangs from
+  const HOOK_CATCH_IN_CROP = { x: 185, y: 470 }; // the curve of the hook: this is what touches fish
+  const BOBBER_HOOK_GAP = 3;                     // px between bobber and hook
+  const IDLE_LINE_END = { x: 493, y: 142 };      // where the bobber hangs while waiting to cast
+
+  // Draw one LAYOUT piece. Returns false if its image isn't loaded.
+  // imgKey (optional) swaps in a different image with the same crop/position/size.
+  function drawPiece(key, x, y, imgKey) {
+    const L = LAYOUT[key], img = images[imgKey || L.img || key];
+    if (!img) return false;
+    const [sx, sy, sw, sh] = L.crop;
+    const dx = x === undefined ? L.x : x, dy = y === undefined ? L.y : y;
+    const dw = sw * L.scale, dh = sh * L.scale;
+    if (L.flip) {
+      ctx.save(); ctx.translate(dx + dw, dy); ctx.scale(-1, 1);
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh);
+      ctx.restore();
+    } else {
+      ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+    }
+    return true;
+  }
+  const rodTip = {
+    x: LAYOUT.rod.x + ROD_TIP_IN_CROP.x * LAYOUT.rod.scale,
+    y: LAYOUT.rod.y + ROD_TIP_IN_CROP.y * LAYOUT.rod.scale
+  };
+  // The game moves one point: the end of the line (top of the bobber).
+  // The hook eye hangs under the bobber; the hook's curve is the catching point.
+  const HOOK_EYE = {
+    x: (BOBBER_BOTTOM_IN_CROP.x - BOBBER_TOP_IN_CROP.x) * LAYOUT.bobber.scale,
+    y: (BOBBER_BOTTOM_IN_CROP.y - BOBBER_TOP_IN_CROP.y) * LAYOUT.bobber.scale + BOBBER_HOOK_GAP
+  };
+  const HOOK_CATCH = {
+    x: HOOK_EYE.x + (HOOK_CATCH_IN_CROP.x - HOOK_EYE_IN_CROP.x) * LAYOUT.hook.scale,
+    y: HOOK_EYE.y + (HOOK_CATCH_IN_CROP.y - HOOK_EYE_IN_CROP.y) * LAYOUT.hook.scale
+  };
+
+  /* ------------------------------------------------------------------
+     2. GAME SETTINGS (tweak these to change the feel)
+  ------------------------------------------------------------------ */
+  const CONFIG = {
+    roundSeconds: 100,
+    swimSpeed: 0.75,        // multiplies every creature's speed (1 = speeds in the table, lower = slower)
+    waterY: 318,            // average height of the water surface
+    seabedY: 505,           // roughly where the sand starts; fish stay above this
+    rodTip: rodTip,
+    hookSpeed: 170,         // px/sec while steering with the arrow keys
+    reelSpeed: 500,         // px/sec while reeling in
+    hookMinX: 40,
+    targetItems: 9          // how many things swim at once
+  };
+
+  /* Everything that swims. One row per kind.
+     pts    = points when caught (negative = lose points)
+     r      = catch radius (how close the hook must get)
+     w, h   = drawn size on the 960x540 canvas
+     speed  = [min, max] px/sec
+     weight = how often it shows up compared to the others (bigger = more often)
+     faces  = which way YOUR drawing faces: 'left', 'right' or 'none' (never flipped)
+     bottom = true: walks along the sand instead of swimming mid-water */
+  const ITEM_TYPES = [
+    // fish, highest score first (rarer the higher it scores)
+    { id: 'squid',      kind: 'fish',  pts: 100, r: 18, w: 52,  h: 46, speed: [40, 80],   weight: 0.3, faces: 'left',  color: '#f0c4b4' }, // Asset 13
+    { id: 'crab',       kind: 'fish',  pts: 75,  r: 16, w: 44,  h: 32, speed: [20, 40],   weight: 0.45, faces: 'none', color: '#ff4a10', bottom: true }, // Asset 14
+    { id: 'marlin',     kind: 'fish',  pts: 60,  r: 24, w: 120, h: 44, speed: [140, 200], weight: 0.5, faces: 'left',  color: '#2a2aa0' }, // Asset 12
+    { id: 'bass',       kind: 'fish',  pts: 40,  r: 20, w: 72,  h: 32, speed: [70, 120],  weight: 0.8, faces: 'right', color: '#4a6a3a' }, // Asset 8
+    { id: 'perch',      kind: 'fish',  pts: 25,  r: 15, w: 52,  h: 26, speed: [55, 100],  weight: 1.2, faces: 'right', color: '#8a9a2a' }, // Asset 16
+    { id: 'shrimp',     kind: 'fish',  pts: 15,  r: 13, w: 40,  h: 28, speed: [40, 80],   weight: 1.4, faces: 'left',  color: '#f08a6c' }, // Asset 15
+    { id: 'fishRed',    kind: 'fish',  pts: 10,  r: 13, w: 42,  h: 15, speed: [60, 110],  weight: 2,   faces: 'left',  color: '#b83a1f' }, // Asset 9
+    { id: 'fishPurple', kind: 'fish',  pts: 10,  r: 13, w: 42,  h: 15, speed: [60, 110],  weight: 2,   faces: 'left',  color: '#9590e0' }, // Asset 10
+    { id: 'cod',        kind: 'fish',  pts: 10,  r: 16, w: 62,  h: 25, speed: [50, 90],   weight: 1.6, faces: 'left',  color: '#b8a07a' }, // Asset 11
+    // trash
+    { id: 'paper',      kind: 'trash', pts: -10, r: 14, w: 30,  h: 29, speed: [30, 60],   weight: 1.1, faces: 'none',  color: '#c6c6c6' }, // Asset 5
+    { id: 'apple',      kind: 'trash', pts: -10, r: 14, w: 22,  h: 40, speed: [30, 60],   weight: 1.1, faces: 'none',  color: '#fce586' }, // Asset 6
+    { id: 'bottle',     kind: 'trash', pts: -15, r: 14, w: 18,  h: 44, speed: [30, 60],   weight: 1.1, faces: 'none',  color: '#a1ba65' }  // Asset 7
+  ];
+  const REACTION_SECONDS = 0.6;   // how long Grian's happy / sad face stays up
+  const TOTAL_WEIGHT = ITEM_TYPES.reduce((s, t) => s + t.weight, 0);
+
+  /* ------------------------------------------------------------------
+     3. GAME STATE
+     idle     -> rod up, waiting for cast
+     casting  -> hook flying to the water
+     fishing  -> player steers hook with arrow keys
+     reeling  -> line coming back up (with or without a catch)
+  ------------------------------------------------------------------ */
+  let mode = 'title';      // title | about | play | over
+
+  // Clickable sign areas on the title screen, in canvas pixels.
+  // (Measured from the 1920x1080 title art, then halved for the 960x540 canvas.)
+  const TITLE_BUTTONS = [
+    { id: 'start', img: 'startSign', x: 27,  y: 216, w: 227, h: 107 },
+    { id: 'about', img: 'aboutSign', x: 706, y: 216, w: 226, h: 107 }
+  ];
+  let titleSel = 0;        // which sign keyboard has selected (0 = start, 1 = about)
+  let titleHover = -1;     // which sign the mouse is over (-1 = none)
+  let state = 'idle';
+  let score = 0, best = 0, timeLeft = CONFIG.roundSeconds, timeUp = false;
+  let items = [], popups = [], bubbles = [];
+  let hook = { x: IDLE_LINE_END.x, y: IDLE_LINE_END.y };   // end of the line = top of the bobber
+  let castT = 0, caught = null, clock = 0;
+  let reaction = null;     // { face: 'fishermanHappy' | 'fishermanSad', time: seconds left }
+
+  try { best = parseInt(localStorage.getItem('gone-fishing-best') || '0', 10) || 0; } catch (e) {}
+
+  const keys = {};
+  window.addEventListener('keydown', e => {
+    if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) e.preventDefault();
+    if (e.repeat) { keys[e.code] = true; return; }
+    keys[e.code] = true;
+    if (mode === 'title') {
+      if (e.code === 'ArrowLeft')  titleSel = 0;
+      if (e.code === 'ArrowRight') titleSel = 1;
+      if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') titleHover = -1;
+    }
+    // Esc goes back to the title screen from the About screen or the game-over scoreboard
+    if ((mode === 'about' || mode === 'over') && e.code === 'Escape') { mode = 'title'; return; }
+    if (e.code === 'KeyF') { toggleFullscreen(); return; }
+    // C (or Space) casts / reels in; Enter also works on menus
+    if (e.code === 'KeyC' || e.code === 'Space' || (e.code === 'Enter' && mode !== 'play')) pressAction();
+  });
+
+  // F = real fullscreen (hides the browser bars). Esc also leaves fullscreen.
+  function toggleFullscreen() {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen().catch(() => {});
+  }
+  window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+  // touch / mouse buttons feed the same key table
+  document.querySelectorAll('[data-key]').forEach(btn => {
+    const code = btn.dataset.key;
+    const down = e => {
+      e.preventDefault(); keys[code] = true;
+      if (mode === 'title' && code === 'ArrowLeft')  titleSel = 0;
+      if (mode === 'title' && code === 'ArrowRight') titleSel = 1;
+      if (code === 'KeyC') pressAction();
+    };
+    const up = e => { e.preventDefault(); keys[code] = false; };
+    btn.addEventListener('pointerdown', down);
+    btn.addEventListener('pointerup', up);
+    btn.addEventListener('pointerleave', up);
+    btn.addEventListener('pointercancel', up);
+  });
+  // Convert a pointer event to canvas pixel coordinates (canvas is CSS-scaled).
+  function canvasPoint(e) {
+    const r = canvas.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height };
+  }
+  function buttonAt(p) {
+    return TITLE_BUTTONS.findIndex(b => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h);
+  }
+  canvas.addEventListener('pointermove', e => {
+    if (mode !== 'title') { canvas.style.cursor = ''; return; }
+    titleHover = buttonAt(canvasPoint(e));
+    if (titleHover !== -1) titleSel = titleHover;
+    canvas.style.cursor = titleHover !== -1 ? 'pointer' : '';
+  });
+  canvas.addEventListener('pointerleave', () => { titleHover = -1; canvas.style.cursor = ''; });
+  canvas.addEventListener('pointerdown', e => {
+    if (mode === 'title') {
+      const i = buttonAt(canvasPoint(e));
+      if (i !== -1) { titleSel = i; pressAction(); }
+      return;                        // clicking empty space on the title does nothing
+    }
+    if (mode !== 'play') pressAction();
+  });
+
+  function pressAction() {
+    if (mode === 'title') {
+      if (TITLE_BUTTONS[titleSel].id === 'start') startGame();
+      else mode = 'about';
+      canvas.style.cursor = '';
+      return;
+    }
+    if (mode === 'about') { mode = 'title'; return; }
+    if (mode === 'over') { startGame(); return; }
+    if (state === 'idle') {
+      state = 'casting'; castT = 0;
+    } else if (state === 'fishing') {
+      state = 'reeling';            // reel in early with nothing caught
+    }
+  }
+
+  function startGame() {
+    mode = 'play'; state = 'idle';
+    score = 0; timeLeft = CONFIG.roundSeconds; timeUp = false;
+    items = []; popups = []; caught = null; reaction = null;
+    hook.x = IDLE_LINE_END.x; hook.y = IDLE_LINE_END.y;
+    for (let i = 0; i < CONFIG.targetItems; i++) spawnItem(true);
+  }
+
+  function endGame() {
+    mode = 'over';
+    if (score > best) {
+      best = score;
+      try { localStorage.setItem('gone-fishing-best', String(best)); } catch (e) {}
+    }
+  }
+
+  /* ------------------------------------------------------------------
+     4. SPAWNING
+  ------------------------------------------------------------------ */
+  function pickType() {
+    let r = Math.random() * TOTAL_WEIGHT;
+    for (const t of ITEM_TYPES) { r -= t.weight; if (r <= 0) return t; }
+    return ITEM_TYPES[0];
+  }
+  function spawnItem(anywhere) {
+    const type = pickType();
+    const dir = Math.random() < 0.5 ? 1 : -1;
+    const baseY = type.bottom
+      ? CONFIG.seabedY - type.h / 2 - 4                 // crab: on the sand
+      : CONFIG.waterY + 45 + Math.random() * (CONFIG.seabedY - CONFIG.waterY - 85);
+    items.push({
+      type, dir,
+      x: anywhere ? 240 + Math.random() * (W - 260) : (dir === 1 ? -60 : W + 60),
+      baseY, y: baseY,
+      speed: (type.speed[0] + Math.random() * (type.speed[1] - type.speed[0])) * CONFIG.swimSpeed,
+      amp: type.bottom ? 1.5 : 6 + Math.random() * 14,   // bottom walkers barely bob
+      freq: 0.8 + Math.random() * 1.2,
+      phase: Math.random() * 6.28,
+      caught: false
+    });
+  }
+  for (let i = 0; i < 18; i++) bubbles.push({ x: Math.random() * W, y: CONFIG.waterY + Math.random() * (H - CONFIG.waterY), r: 1 + Math.random() * 3, s: 10 + Math.random() * 20 });
+
+  /* ------------------------------------------------------------------
+     5. UPDATE
+  ------------------------------------------------------------------ */
+  function update(dt) {
+    clock += dt;
+    for (const b of bubbles) { b.y -= b.s * dt; if (b.y < CONFIG.waterY) { b.y = H; b.x = Math.random() * W; } }
+    for (const p of popups) { p.life -= dt; p.y -= 40 * dt; }
+    popups = popups.filter(p => p.life > 0);
+    if (reaction) { reaction.time -= dt; if (reaction.time <= 0) reaction = null; }   // back to normal Grian
+
+    if (mode !== 'play') {
+      for (const it of items) moveItem(it, dt);
+      return;
+    }
+
+    // timer
+    if (!timeUp) {
+      timeLeft -= dt;
+      if (timeLeft <= 0) { timeLeft = 0; timeUp = true; }
+    }
+
+    // swimmers
+    for (const it of items) if (!it.caught) moveItem(it, dt);
+    items = items.filter(it => it.caught || (it.x > -80 && it.x < W + 80));
+    if (!timeUp) {
+      while (items.filter(i => !i.caught).length < CONFIG.targetItems) spawnItem(false);
+    }
+
+    const tip = CONFIG.rodTip;
+
+    if (state === 'idle') {
+      hook.x = IDLE_LINE_END.x; hook.y = IDLE_LINE_END.y + Math.sin(clock * 2) * 2;
+      if (timeUp) endGame();
+    }
+    else if (state === 'casting') {
+      castT += dt / 0.55;
+      const t = Math.min(castT, 1);
+      const sx = IDLE_LINE_END.x, sy = IDLE_LINE_END.y;
+      // land so the hook's curve is just under the surface
+      const tx = sx + 80, ty = CONFIG.waterY + 25 - HOOK_CATCH.y;
+      hook.x = sx + (tx - sx) * t;
+      hook.y = sy + (ty - sy) * t - Math.sin(t * Math.PI) * 50;
+      if (t >= 1) state = 'fishing';
+    }
+    else if (state === 'fishing') {
+      let dx = 0, dy = 0;
+      if (keys.ArrowLeft) dx -= 1;
+      if (keys.ArrowRight) dx += 1;
+      if (keys.ArrowUp) dy -= 1;
+      if (keys.ArrowDown) dy += 1;
+      hook.x = Math.max(CONFIG.hookMinX, Math.min(W - 10, hook.x + dx * CONFIG.hookSpeed * dt));
+      hook.y = Math.max(CONFIG.waterY + 15 - HOOK_CATCH.y, Math.min(CONFIG.seabedY - 10 - HOOK_CATCH.y, hook.y + dy * CONFIG.hookSpeed * dt));
+
+      for (const it of items) {
+        if (it.caught) continue;
+        const d = Math.hypot(it.x - (hook.x + HOOK_CATCH.x), it.y - (hook.y + HOOK_CATCH.y));
+        if (d < it.type.r + 4) {
+          it.caught = true; caught = it; state = 'reeling';
+          break;
+        }
+      }
+      if (timeUp) state = 'reeling';
+    }
+    else if (state === 'reeling') {
+      const tx = IDLE_LINE_END.x, ty = IDLE_LINE_END.y;
+      const dx = tx - hook.x, dy = ty - hook.y;
+      const dist = Math.hypot(dx, dy);
+      const step = CONFIG.reelSpeed * dt;
+      if (dist <= step) {
+        hook.x = tx; hook.y = ty;
+        if (caught) {
+          const t = caught.type;
+          const before = score;
+          score = Math.max(0, score + t.pts);
+          const gained = score - before;
+          popups.push({
+            x: tx, y: ty - 10, life: 1.1,
+            text: (t.pts >= 0 ? '+' : '') + (t.pts < 0 ? t.pts : gained),
+            color: t.kind === 'trash' ? '#ef4444' : t.id === 'squid' ? '#facc15' : '#ffffff'
+          });
+          // Grian reacts for a split second
+          if (t.id === 'squid') reaction = { face: 'fishermanHappy', time: REACTION_SECONDS };
+          else if (t.kind === 'trash') reaction = { face: 'fishermanSad', time: REACTION_SECONDS };
+          items = items.filter(i => i !== caught);
+          caught = null;
+        }
+        state = 'idle';
+        if (timeUp) endGame();
+      } else {
+        hook.x += dx / dist * step;
+        hook.y += dy / dist * step;
+        if (caught) { caught.x = hook.x + HOOK_CATCH.x; caught.y = hook.y + HOOK_CATCH.y + caught.type.r * 0.6; }
+      }
+    }
+  }
+
+  function moveItem(it, dt) {
+    it.x += it.dir * it.speed * dt;
+    it.y = it.baseY + Math.sin(clock * it.freq + it.phase) * it.amp;
+    if (mode !== 'play' && (it.x < -80 || it.x > W + 80)) { it.x = it.dir === 1 ? -60 : W + 60; }
+  }
+
+  /* ------------------------------------------------------------------
+     6. DRAWING (placeholders; replaced by your art when ASSET_PATHS set)
+  ------------------------------------------------------------------ */
+  function drawScene() {
+    if (sprite('background', W / 2, H / 2, W, H, false)) return;
+    // sky (no sky art yet, so a gradient that matches the title screen's teal)
+    let g = ctx.createLinearGradient(0, 0, 0, CONFIG.waterY + 30);
+    g.addColorStop(0, '#6fc1c6'); g.addColorStop(1, '#e2f4ef');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, CONFIG.waterY + 30);
+    // sun
+    ctx.fillStyle = '#fff6c9';
+    ctx.beginPath(); ctx.arc(700, 90, 42, 0, 6.28); ctx.fill();
+    // water: your Water.png, shifted up, with the gap under it filled in
+    if (images.water) {
+      drawPiece('water');
+      const bottom = LAYOUT.water.y + LAYOUT.water.crop[3] * LAYOUT.water.scale;
+      ctx.fillStyle = WATER_COLOR; ctx.fillRect(0, bottom - 1, W, H - bottom + 1);
+      return;
+    }
+    // fallback ocean
+    g = ctx.createLinearGradient(0, CONFIG.waterY, 0, H);
+    g.addColorStop(0, '#2aa3d6'); g.addColorStop(1, '#0a2a5e');
+    ctx.fillStyle = g; ctx.fillRect(0, CONFIG.waterY, W, H - CONFIG.waterY);
+  }
+
+  function drawWaves() {
+    if (images.water) return;          // Water.png already has its own wavy surface
+    ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let x = 0; x <= W; x += 8) {
+      const y = CONFIG.waterY + Math.sin(x * 0.03 + clock * 1.6) * 3;
+      if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  function drawDock() {
+    if (images.dock) {
+      // back to front: house, pole (behind his hands), fisherman, then the dock
+      // in front so his legs hang behind the planks and the brace
+      drawPiece('house');
+      drawPiece('rod');
+      // normal Grian, or the happy/sad version in exactly the same spot during a reaction
+      if (!(reaction && drawPiece('fisherman', undefined, undefined, reaction.face))) drawPiece('fisherman');
+      drawPiece('dock');
+      return;
+    }
+    // placeholder dock: posts
+    ctx.fillStyle = '#5a3d24';
+    ctx.fillRect(30, 250, 14, 150);
+    ctx.fillRect(180, 250, 14, 150);
+    // planks
+    ctx.fillStyle = '#8a5d36';
+    ctx.fillRect(0, 238, 215, 16);
+    ctx.fillStyle = '#6e4826';
+    for (let x = 28; x < 215; x += 36) ctx.fillRect(x, 238, 2, 16);
+    // fisherman (sitting)
+    ctx.fillStyle = '#2f5d8a';                 // legs dangling
+    ctx.fillRect(150, 222, 36, 12);
+    ctx.fillRect(176, 222, 12, 34);
+    ctx.fillStyle = '#c0392b';                 // body
+    ctx.fillRect(112, 180, 36, 50);
+    ctx.fillStyle = '#f1c9a0';                 // head
+    ctx.beginPath(); ctx.arc(130, 166, 14, 0, 6.28); ctx.fill();
+    ctx.fillStyle = '#e8c547';                 // hat
+    ctx.beginPath(); ctx.ellipse(130, 158, 24, 6, 0, 0, 6.28); ctx.fill();
+    ctx.fillRect(118, 144, 24, 14);
+    // arm + rod
+    ctx.strokeStyle = '#c0392b'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(140, 190); ctx.lineTo(168, 204); ctx.stroke();
+    ctx.strokeStyle = '#4a3320'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(160, 208); ctx.lineTo(CONFIG.rodTip.x, CONFIG.rodTip.y); ctx.stroke();
+  }
+
+  // Sand on top of the water, then the rocks on top of the sand.
+  function drawSeabed() {
+    drawPiece('sand');
+    drawPiece('rock');
+    drawPiece('rockMid');
+    drawPiece('rockRight');
+  }
+
+  // The white string from the pole tip to the bobber (drawn on top of the scene).
+  function drawString() {
+    const tip = CONFIG.rodTip;
+    // The line sags like the mock-up: it leaves the tip sideways, then drops to the bobber.
+    // slack 1 = loose (waiting), 0 = straight (reeling in)
+    const slack = state === 'idle' ? 1 : state === 'casting' ? 0.8 : state === 'fishing' ? 0.5 : 0.15;
+    const dx = hook.x - tip.x, dy = hook.y - tip.y;
+    const mx = tip.x + dx / 2, my = tip.y + dy / 2;
+    const sx = tip.x + dx * 0.85, sy = tip.y + dy * 0.05;
+    const cx = mx + (sx - mx) * slack, cy = my + (sy - my) * slack;
+    const path = () => { ctx.beginPath(); ctx.moveTo(tip.x, tip.y); ctx.quadraticCurveTo(cx, cy, hook.x, hook.y); ctx.stroke(); };
+    // white line with a faint dark edge so it still shows against the pale water
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(30,60,70,0.3)'; ctx.lineWidth = 3; path();
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.5; path();
+  }
+
+  // Bobber + hook (+ the pulsing ring), drawn on top of everything.
+  function drawTackle() {
+    // bobber at the end of the line, hook hanging under it
+    const B = LAYOUT.bobber;
+    drawPiece('bobber', hook.x - BOBBER_TOP_IN_CROP.x * B.scale, hook.y - BOBBER_TOP_IN_CROP.y * B.scale);
+    const L = LAYOUT.hook;
+    const hx = hook.x + HOOK_EYE.x - HOOK_EYE_IN_CROP.x * L.scale;
+    const hy = hook.y + HOOK_EYE.y - HOOK_EYE_IN_CROP.y * L.scale;
+    if (!drawPiece('hook', hx, hy)) {
+      ctx.fillStyle = '#000';
+      ctx.beginPath(); ctx.arc(hook.x, hook.y, 3, 0, 6.28); ctx.fill();
+    }
+    if (state === 'fishing') {
+      // pulsing ring around the hook's catching point
+      const rx = hook.x + HOOK_CATCH.x, ry = hook.y + HOOK_CATCH.y;
+      ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(rx, ry, 10 + Math.sin(clock * 6) * 1.5, 0, 6.28); ctx.stroke();
+    }
+  }
+
+  function drawItem(it) {
+    const t = it.type;
+    // mirror the art when it would otherwise swim backwards
+    const faces = t.faces || 'right';
+    const flip = faces === 'none' ? false : faces === 'right' ? it.dir === -1 : it.dir === 1;
+    if (sprite(t.id, it.x, it.y, t.w, t.h, flip)) return;
+    ctx.save();
+    ctx.translate(it.x, it.y);
+    if (flip) ctx.scale(-1, 1);
+    if (t.kind === 'fish') {
+      ctx.fillStyle = t.color;
+      ctx.beginPath(); ctx.ellipse(0, 0, t.w * 0.38, t.h * 0.42, 0, 0, 6.28); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(-t.w * 0.3, 0); ctx.lineTo(-t.w * 0.55, -t.h * 0.4); ctx.lineTo(-t.w * 0.55, t.h * 0.4); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(t.w * 0.2, -t.h * 0.1, t.h * 0.1, 0, 6.28); ctx.fill();
+      ctx.fillStyle = '#000'; ctx.beginPath(); ctx.arc(t.w * 0.22, -t.h * 0.1, t.h * 0.05, 0, 6.28); ctx.fill();
+    } else {
+      // anything whose image hasn't loaded: a simple coloured block
+      ctx.fillStyle = t.color; ctx.fillRect(-t.w / 2, -t.h / 2, t.w, t.h);
+    }
+    ctx.restore();
+  }
+
+  // Width a number will take when drawn with drawNumber at height h.
+  function numberWidth(n, h) {
+    const imgs = [...String(n)].map(c => images['digit' + c]);
+    if (imgs.some(img => !img)) { ctx.font = '700 ' + Math.round(h) + 'px "Trebuchet MS", sans-serif'; return ctx.measureText(String(n)).width; }
+    return imgs.reduce((s, img) => s + img.width * h / img.height, 0) + h * 0.1 * (imgs.length - 1);
+  }
+
+  // Draws a number with your pixel digit images, centred on (cx, cy).
+  // Falls back to normal text if the digit images haven't loaded.
+  function drawNumber(n, cx, cy, h) {
+    const str = String(n);
+    const imgs = [...str].map(c => images['digit' + c]);
+    if (imgs.some(img => !img)) {
+      ctx.fillStyle = '#000'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = '700 ' + Math.round(h) + 'px "Trebuchet MS", sans-serif';
+      ctx.fillText(str, cx, cy);
+      ctx.textBaseline = 'alphabetic';
+      return;
+    }
+    const gap = h * 0.1;
+    const widths = imgs.map(img => img.width * h / img.height);
+    const total = widths.reduce((a, b) => a + b, 0) + gap * (imgs.length - 1);
+    let x = cx - total / 2;
+    imgs.forEach((img, i) => { ctx.drawImage(img, x, cy - h / 2, widths[i], h); x += widths[i] + gap; });
+  }
+
+  function drawHUD() {
+    // Score: number inside the big bubble (Asset 4)
+    const S = HUD.score;
+    if (images.scoreBubble) {
+      ctx.drawImage(images.scoreBubble, S.x, S.y, images.scoreBubble.width * S.scale, images.scoreBubble.height * S.scale);
+    } else {
+      ctx.fillStyle = 'rgba(10,25,40,0.55)'; ctx.fillRect(S.x, S.y, 150, 80);
+    }
+    drawNumber(score, S.x + S.numX * S.scale, S.y + S.numY * S.scale, S.digitH * (score >= 1000 ? 0.8 : 1));
+
+    // Timer: number on the fish's body (Asset 17); the fish wiggles in the last 10 seconds
+    const T = HUD.timer, secs = Math.ceil(timeLeft);
+    const hurry = mode === 'play' && secs <= 10 && secs > 0;
+    ctx.save();
+    if (hurry) {
+      const cx = T.x + T.numX * T.scale, cy = T.y + T.numY * T.scale;
+      ctx.translate(cx, cy); ctx.rotate(Math.sin(clock * 14) * 0.06); ctx.translate(-cx, -cy);
+    }
+    if (images.timerFish) {
+      ctx.drawImage(images.timerFish, T.x, T.y, images.timerFish.width * T.scale, images.timerFish.height * T.scale);
+    } else {
+      ctx.fillStyle = 'rgba(10,25,40,0.55)'; ctx.fillRect(T.x, T.y, 200, 70);
+    }
+    drawNumber(secs, T.x + T.numX * T.scale, T.y + T.numY * T.scale, T.digitH);
+    ctx.restore();
+
+    if (mode === 'play' && state === 'idle' && !timeUp) {
+      ctx.textAlign = 'center'; ctx.fillStyle = '#1c2b36';
+      ctx.font = '700 18px "Trebuchet MS", sans-serif';
+      ctx.fillText('Press C to cast', W / 2, 30);   // top middle
+    }
+  }
+
+  function overlay(lines) {
+    ctx.fillStyle = 'rgba(8,20,32,0.72)'; ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
+    let y = 170;
+    for (const l of lines) {
+      ctx.font = l.font; ctx.fillStyle = l.color || '#fff';
+      ctx.fillText(l.text, W / 2, y); y += l.gap;
+    }
+  }
+
+  /* Title screen: your full title art, with the selected sign popping out.
+     Returns false if the art hasn't loaded yet (then the old text overlay shows). */
+  function drawTitle() {
+    if (!images.titleScreen) return false;
+    ctx.drawImage(images.titleScreen, 0, 0, W, H);
+    const active = titleHover !== -1 ? titleHover : titleSel;
+    const b = TITLE_BUTTONS[active];
+    const img = images[b.img];
+    if (img) {
+      const s = 1.08 + Math.sin(clock * 4) * 0.02;      // gentle pulse
+      const w = b.w * s, h = b.h * s;
+      const cx = b.x + b.w / 2, cy = b.y + b.h / 2 - 3;
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.35)'; ctx.shadowBlur = 12; ctx.shadowOffsetY = 6;
+      ctx.drawImage(img, cx - w / 2, cy - h / 2, w, h);
+      ctx.restore();
+    }
+    if (best) {
+      ctx.font = '700 18px "Trebuchet MS", sans-serif'; ctx.textAlign = 'right';
+      ctx.fillStyle = '#08474f';
+      ctx.fillText('Best: ' + best, W - 20, H - 18);
+    }
+    return true;
+  }
+
+  /* About screen: title art dimmed, with your underwater panel on top. */
+  // Asset 3 panel (957x650 art), drawn at ~73% size in the centre of the screen.
+  // Returns where things are, including the light box in the middle.
+  function drawPanel() {
+    const pw = 700, ph = 475, px = (W - pw) / 2, py = (H - ph) / 2, k = pw / 957;
+    if (images.aboutPanel) ctx.drawImage(images.aboutPanel, px, py, pw, ph);
+    else { ctx.fillStyle = '#41b6dd'; ctx.fillRect(px, py, pw, ph); }
+    // light box in the art runs from (234,186) to (722,463)
+    const box = { x: px + 234 * k, y: py + 186 * k, w: (722 - 234) * k, h: (463 - 186) * k };
+    return { px, py, pw, ph, box };
+  }
+
+  // Game over: dimmed scene, Asset 3 panel, final score in pixel digits in the light box.
+  function drawGameOver() {
+    ctx.fillStyle = 'rgba(8,40,48,0.55)'; ctx.fillRect(0, 0, W, H);
+    const { py, ph, box } = drawPanel();
+    const cx = box.x + box.w / 2;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 34px "Trebuchet MS", sans-serif';
+    ctx.fillText('Time’s up!', W / 2, py + 100);
+    // inside the light box
+    ctx.fillStyle = '#08474f';
+    ctx.font = '700 18px "Trebuchet MS", sans-serif';
+    ctx.fillText('SCORE', cx, box.y + 34);
+    drawNumber(score, cx, box.y + box.h / 2 + 2, score >= 10000 ? 56 : 72);
+    const newRecord = score > 0 && score >= best;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#08474f';
+    ctx.font = '700 18px "Trebuchet MS", sans-serif';
+    if (newRecord) {
+      ctx.fillText('New record!', cx, box.y + box.h - 22);
+    } else {
+      // "BEST" + the best score in small pixel digits, centred as a group
+      const label = 'BEST  ', dh = 20;
+      const nw = numberWidth(best, dh);
+      ctx.font = '700 18px "Trebuchet MS", sans-serif';
+      const lw = ctx.measureText(label).width;
+      const left = cx - (lw + nw) / 2, y = box.y + box.h - 28;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(label, left, y);
+      ctx.textBaseline = 'alphabetic';
+      drawNumber(best, left + lw + nw / 2, y, dh);
+    }
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 17px "Trebuchet MS", sans-serif';
+    ctx.fillText('Press C or tap to play again', W / 2, py + ph - 76);
+    ctx.font = '700 15px "Trebuchet MS", sans-serif';
+    ctx.fillText('Esc for title screen', W / 2, py + ph - 52);
+  }
+
+  function drawAbout() {
+    if (images.titleScreen) ctx.drawImage(images.titleScreen, 0, 0, W, H);
+    ctx.fillStyle = 'rgba(8,40,48,0.55)'; ctx.fillRect(0, 0, W, H);
+    const { px, py, pw, ph } = drawPanel();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 34px "Trebuchet MS", sans-serif';
+    ctx.fillText('How to Play', W / 2, py + 100);
+    const lines = [
+      'C: cast your line / reel it in',
+      'Arrow keys: steer the hook',
+      'Fish = points    Trash = minus points',
+      'Catch a squid for 100 points!',
+      CONFIG.roundSeconds + ' seconds. Catch all you can!',
+      'F: full screen'
+    ];
+    ctx.fillStyle = '#08474f';
+    ctx.font = '700 19px "Trebuchet MS", sans-serif';
+    lines.forEach((l, i) => ctx.fillText(l, W / 2, py + 160 + i * 33));
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 17px "Trebuchet MS", sans-serif';
+    ctx.fillText('Press C or click to go back', W / 2, py + ph - 70);
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    if (mode === 'title' && drawTitle()) return;
+    if (mode === 'about') { drawAbout(); return; }
+    // Layer order, back to front:
+    // sky + water -> house, dock, pole, fisherman -> fish/trash -> bubbles -> sand + rocks -> line + hook
+    drawScene();
+    if (images.dock) drawDock();      // with your art the dock stands behind the swimming items
+    for (const it of items) drawItem(it);
+    ctx.fillStyle = '#fff';
+    for (const b of bubbles) { ctx.globalAlpha = 0.35; ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 6.28); ctx.fill(); }
+    ctx.globalAlpha = 1;
+    drawWaves();
+    drawSeabed();
+    if (!images.dock) drawDock();     // placeholder dock keeps its old spot in front
+    if (mode === 'play' || mode === 'over') {
+      drawString();    // string on top of the pole, Grian and the dock
+      drawTackle();
+    }
+    // floating score text
+    for (const p of popups) {
+      ctx.globalAlpha = Math.min(1, p.life * 2);
+      ctx.fillStyle = p.color; ctx.font = '700 26px "Trebuchet MS", sans-serif'; ctx.textAlign = 'center';
+      ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.lineWidth = 4;
+      ctx.strokeText(p.text, p.x, p.y); ctx.fillText(p.text, p.x, p.y);
+      ctx.globalAlpha = 1;
+    }
+    drawHUD();
+
+    if (mode === 'title') {
+      overlay([
+        { text: 'Gone Fishing', font: '700 56px Georgia, "Times New Roman", serif', gap: 52 },
+        { text: 'Catch fish. Skip the trash.', font: '400 20px "Trebuchet MS", sans-serif', gap: 50, color: '#cfe8f5' },
+        { text: 'Press Space or tap to start', font: '700 22px "Trebuchet MS", sans-serif', gap: 36, color: '#facc15' },
+        { text: best ? 'Best: ' + best : '', font: '400 18px "Trebuchet MS", sans-serif', gap: 0, color: '#cfe8f5' }
+      ]);
+    } else if (mode === 'over') {
+      drawGameOver();
+    }
+  }
+
+  /* ------------------------------------------------------------------
+     7. MAIN LOOP
+  ------------------------------------------------------------------ */
+  for (let i = 0; i < CONFIG.targetItems; i++) spawnItem(true);
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    update(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
